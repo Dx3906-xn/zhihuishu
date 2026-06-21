@@ -16,7 +16,7 @@ venv/
 .idea/
 
 # Screenshots (generated at runtime)
-screenshots/*.png
+screenshots/
 
 # OS
 .DS_Store

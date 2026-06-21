@@ -79,45 +79,72 @@ class ExamAutomation:
         self.stats = {"total": 0, "answered": 0, "skipped": 0, "errors": 0}
 
     # ══════════════════════════════════════════
-    #  主流程
+    #  主流程 - 三种启动模式
     # ══════════════════════════════════════════
 
     def run(self):
-        """执行完整刷题流程"""
-        print("=" * 60)
-        print("  智慧树自动刷题脚本")
-        print("=" * 60)
-        print()
-
-        # 1. 检查 LM Studio
-        print("🔌 检查 LM Studio 连接...")
-        if not self.llm.check_connection():
-            print("❌ 请先启动 LM Studio 并加载多模态模型")
-            return
-        print()
-
-        # 2. 启动浏览器
-        print("🌐 启动浏览器...")
+        """
+        模式1（默认）：脚本自动启动浏览器并导航到考试页面
+        （适用于自动导航能正常加载页面的情况）
+        """
+        self._bootstrap()
         page = self.browser.start()
         print(f"📄 正在导航到考试页面...")
         page.goto(self.config.EXAM_URL, wait_until="domcontentloaded")
         self.browser.wait_for_navigation()
-
-        # 3. 等待手动登录
         self._wait_for_login()
-
-        # 4. 保存会话
         self.browser.save_session()
         print()
+        self._start_answering()
 
-        # 5. 答题主循环
+    def run_manual(self):
+        """
+        模式2：脚本启动浏览器，你手动导航到考试页面
+        （适用于直接导航导致页面加载失败的情况）
+        """
+        self._bootstrap()
+        self.browser.start_manual()
+        self.browser.save_session()
+        self._start_answering()
+
+    def run_cdp(self, cdp_url: str = "http://127.0.0.1:9222"):
+        """
+        模式3：连接到你自己已有的 Chrome 浏览器
+        （需要先以 --remote-debugging-port=9222 启动 Chrome）
+        """
+        self._bootstrap()
+        self.browser.connect_cdp(cdp_url)
+        self._start_answering()
+
+    # ══════════════════════════════════════════
+    #  引导 & 通用流程
+    # ══════════════════════════════════════════
+
+    def _bootstrap(self):
+        """通用前置检查（LM Studio 连接检查）"""
+        print("=" * 60)
+        print("  智慧树自动刷题脚本")
+        print("=" * 60)
+        print()
+        print("🔌 检查 LM Studio 连接...")
+        if not self.llm.check_connection():
+            print("❌ 请先启动 LM Studio 并加载多模态模型")
+            raise SystemExit(1)
+        print()
+
+    def _start_answering(self):
+        """检查页面就绪后开始答题循环，最后提交"""
+        print("📝 正在等待页面就绪...")
+        time.sleep(2)
+
+        # 等待题目出现
+        if not self._wait_for_questions(timeout=30):
+            print("⚠️  未检测到题目，将尝试截图当前页面")
+        print()
+
         print("📝 开始识别并答题...\n")
         self._answer_loop()
-
-        # 6. 提交
         self._handle_submit()
-
-        # 7. 统计
         self._print_stats()
 
     # ══════════════════════════════════════════
@@ -149,7 +176,6 @@ class ExamAutomation:
 
             # URL 不含 login 即视为已登录
             if "login" not in url.lower():
-                # 检查页面是否真的有内容
                 time.sleep(3)
                 for sel in self.SELECTORS["question_container"]:
                     try:
@@ -158,13 +184,27 @@ class ExamAutomation:
                             return
                     except Exception:
                         pass
-                # 有内容但没匹配到选择器，也继续
                 print("✅ 登录状态已就绪")
                 return
 
             time.sleep(2)
 
         print("⚠️  登录等待超时，继续尝试...")
+
+    def _wait_for_questions(self, timeout: int = 30) -> bool:
+        """等待题目容器出现"""
+        page = self.browser.page
+        start = time.time()
+        while time.time() - start < timeout:
+            for sel in self.SELECTORS["question_container"]:
+                try:
+                    el = page.query_selector(sel)
+                    if el and el.is_visible():
+                        return True
+                except Exception:
+                    continue
+            time.sleep(1)
+        return False
 
     # ══════════════════════════════════════════
     #  答题主循环

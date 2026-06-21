@@ -29,6 +29,7 @@ class BrowserManager:
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
         self._page: Optional[Page] = None
+        self._connected_via_cdp = False
 
     # ── 反检测 User-Agent ──
     _USER_AGENT = (
@@ -44,19 +45,18 @@ class BrowserManager:
     _GEOLOCATION = {"latitude": 39.9042, "longitude": 116.4074}  # 北京
 
     def start(self) -> Page:
-        """启动浏览器，返回 Page 对象"""
+        """启动全新的 Playwright 浏览器"""
         self._playwright = sync_playwright().start()
 
         self._browser = self._playwright.chromium.launch(
             headless=self.config.HEADLESS,
             args=[
-                "--disable-blink-features=AutomationControlled",  # 隐藏自动化标识
+                "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
             ],
         )
 
-        # 创建上下文（含反检测配置）
         self._context = self._browser.new_context(
             user_agent=self._USER_AGENT,
             viewport=self._VIEWPORT,
@@ -66,13 +66,138 @@ class BrowserManager:
             permissions=["geolocation"],
         )
 
-        # 注入反检测脚本（隐藏 webdriver 特征）
+        self._inject_anti_detect()
+        self._try_load_session()
+
+        self._page = self._context.new_page()
+        self._setup_route_blocking()
+
+        return self._page
+
+    def start_manual(self) -> Page:
+        """
+        启动浏览器但不自动导航到考试页面。
+        用户打开浏览器后自行登录并进入考试页面，然后按回车通知脚本接管。
+        """
+        self._playwright = sync_playwright().start()
+
+        self._browser = self._playwright.chromium.launch(
+            headless=self.config.HEADLESS,
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+            ],
+        )
+
+        self._context = self._browser.new_context(
+            user_agent=self._USER_AGENT,
+            viewport=self._VIEWPORT,
+            locale="zh-CN",
+            timezone_id="Asia/Shanghai",
+            geolocation=self._GEOLOCATION,
+            permissions=["geolocation"],
+        )
+
+        self._inject_anti_detect()
+        self._try_load_session()
+
+        self._page = self._context.new_page()
+        self._setup_route_blocking()
+
+        # 打开一个空白页或智慧树首页，让用户自行导航
+        self._page.goto("about:blank")
+
+        print()
+        print("=" * 60)
+        print("  🖥️  浏览器已启动（非无头模式）")
+        print()
+        print("  请在浏览器窗口中：")
+        print("  1. 自行登录智慧树/知到账号")
+        print("  2. 手动导航到考试/掌握度检测页面")
+        print("  3. 确保题目已显示在页面上")
+        print()
+        input("  ✅ 准备好后，按 Enter 键让脚本接管... ")
+        print("=" * 60)
+        print()
+
+        return self._page
+
+    def connect_cdp(self, cdp_url: str = "http://127.0.0.1:9222") -> Page:
+        """
+        连接到用户已有的 Chrome 浏览器（需以 --remote-debugging-port=9222 启动）。
+        这是最真实的方案——用你自己的浏览器，所有登录态都保留。
+        """
+        self._playwright = sync_playwright().start()
+
+        print(f"🔗 正在连接到 Chrome（{cdp_url}）...")
+        try:
+            self._browser = self._playwright.chromium.connect_over_cdp(cdp_url)
+        except Exception as e:
+            print(f"❌ 连接失败: {e}")
+            print()
+            print("💡 请先关闭所有 Chrome 窗口，然后用以下命令重新启动 Chrome：")
+            print()
+            print('   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"')
+            print("       --remote-debugging-port=9222")
+            print()
+            print("   或运行脚本提供的快捷命令：python main.py --chrome-launch")
+            print()
+            raise
+
+        # 获取已有的页面（或创建新标签页）
+        contexts = self._browser.contexts
+        if contexts:
+            self._context = contexts[0]
+            pages = self._context.pages
+            if pages:
+                self._page = pages[0]
+            else:
+                self._page = self._context.new_page()
+        else:
+            self._context = self._browser.new_context()
+            self._page = self._context.new_page()
+
+        self._connected_via_cdp = True
+        print(f"✅ 已连接到 Chrome（当前页面: {self._page.url}）")
+        print()
+
+        # 如果当前页面已经是考试页面，用户确认后直接开始
+        if "zhihuishu" in self._page.url:
+            input("  ✅ 如果已进入考试页面，请按 Enter 开始答题... ")
+        else:
+            input("  ✅ 请在浏览器中手动进入考试页面，然后按 Enter 开始... ")
+
+        return self._page
+
+    @staticmethod
+    def print_chrome_launch_command():
+        """打印用调试模式启动 Chrome 的命令"""
+        print("=" * 60)
+        print("  以调试模式启动 Chrome：")
+        print()
+        print("  方法1：关闭所有 Chrome，然后运行：")
+        print()
+        print('    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe"')
+        print("        --remote-debugging-port=9222")
+        print()
+        print("  方法2：如果上面的命令不起作用，试试：")
+        print()
+        print("    start chrome --remote-debugging-port=9222")
+        print()
+        print("  启动后登录智慧树并进入考试页面")
+        print("  然后在新终端运行：python main.py --cdp")
+        print("=" * 60)
+
+    # ── 内部工具 ──
+
+    def _inject_anti_detect(self):
+        """注入反检测脚本"""
+        if self._context is None:
+            return
         self._context.add_init_script("""
-            // 隐藏 Playwright/webdriver 痕迹
             Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-            // 覆盖 chrome 对象
             window.chrome = { runtime: {} };
-            // 覆盖权限查询
             const originalQuery = window.navigator.permissions.query;
             window.navigator.permissions.query = (params) => (
                 params.name === 'notifications'
@@ -81,32 +206,25 @@ class BrowserManager:
             );
         """)
 
-        # 尝试加载缓存会话
-        self._try_load_session()
-
-        self._page = self._context.new_page()
-
-        # 拦截非必要资源以加速（字体、视频、音频不影响答题）
+    def _setup_route_blocking(self):
+        """拦截非必要资源"""
+        if self._page is None:
+            return
         self._page.route(
             re.compile(r"\.(woff2?|ttf|eot|mp4|webm|mp3|m4a|ogg)$"),
             lambda route: route.abort(),
         )
 
-        # 监听控制台错误（不阻塞）
-        self._page.on("pageerror", lambda err: print(f"  [page error] {err}"))
-
-        return self._page
-
     @property
     def page(self) -> Page:
         if self._page is None:
-            raise RuntimeError("浏览器未启动，请先调用 start()")
+            raise RuntimeError("浏览器未启动，请先调用 start()/start_manual()/connect_cdp()")
         return self._page
 
     @property
     def context(self) -> BrowserContext:
         if self._context is None:
-            raise RuntimeError("浏览器未启动，请先调用 start()")
+            raise RuntimeError("浏览器未启动")
         return self._context
 
     # ── 会话管理 ──
@@ -119,14 +237,13 @@ class BrowserManager:
                 with open(session_path, "r") as f:
                     storage = json.load(f)
                 self._context.add_cookies(storage.get("cookies", []))
-                # 如果 storage 有 localStorage，也恢复
                 print("✅ 已加载缓存的登录会话")
             except Exception as e:
                 print(f"⚠️  加载会话缓存失败: {e}")
 
     def save_session(self):
         """保存当前登录会话到文件"""
-        if self._context is None:
+        if self._context is None or self._connected_via_cdp:
             return
         try:
             cookies = self._context.cookies()
@@ -165,6 +282,19 @@ class BrowserManager:
 
     def close(self):
         """关闭浏览器，释放资源"""
+        if self._connected_via_cdp:
+            # CDP 模式不关闭浏览器，只断开连接
+            self._page = None
+            self._context = None
+            self._browser = None
+            if self._playwright:
+                try:
+                    self._playwright.stop()
+                except Exception:
+                    pass
+            self._playwright = None
+            return
+
         if self._context:
             try:
                 self._context.close()

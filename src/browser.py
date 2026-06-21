@@ -3,6 +3,7 @@
 """
 
 import json
+import re
 import time
 import random
 from pathlib import Path
@@ -63,8 +64,6 @@ class BrowserManager:
             timezone_id="Asia/Shanghai",
             geolocation=self._GEOLOCATION,
             permissions=["geolocation"],
-            # 屏蔽 unnecessary resource types 以提速
-            block_media=True,
         )
 
         # 注入反检测脚本（隐藏 webdriver 特征）
@@ -86,6 +85,12 @@ class BrowserManager:
         self._try_load_session()
 
         self._page = self._context.new_page()
+
+        # 拦截非必要资源以加速（字体、视频、音频不影响答题）
+        self._page.route(
+            re.compile(r"\.(woff2?|ttf|eot|mp4|webm|mp3|m4a|ogg)$"),
+            lambda route: route.abort(),
+        )
 
         # 监听控制台错误（不阻塞）
         self._page.on("pageerror", lambda err: print(f"  [page error] {err}"))

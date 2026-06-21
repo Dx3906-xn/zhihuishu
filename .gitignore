@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+venv/
+.venv/
+
+# IDE
+.vscode/
+.idea/
+
+# Screenshots (generated at runtime)
+screenshots/*.png
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Claude AI
+.claude/
+
+# Playwright browsers cache
+ms-playwright/
+session.json
